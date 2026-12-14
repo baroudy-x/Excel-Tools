@@ -2,50 +2,118 @@ import io
 import pandas as pd
 import streamlit as st
 
-# إعداد عنوان الصفحة
-st.set_page_config(page_title="أداة تحديث التقارير", layout="centered")
+st.set_page_config(page_title="حاسبة عمولات المناديب", layout="wide")
 
-st.title("📊 أداة تحديث التقرير اليومي")
-st.write("ارفع الملفات المطلوبة لدمجها وتحديث التقرير الرئيسي تلقائيًا.")
+st.title("🚚 أداة حساب عمولات المناديب وتجهيز التقرير")
+st.write("ارفع شيت الداتا الخام، وهيقوم التطبيق بفلترة التسليمات وحساب عمولة كل مندوب وتجهيز الشيت النهائي.")
 
-# تقسيم الشاشة لعمودين زي الصورة بالظبط
-col1, col2 = st.columns(2)
+# رفع الملف
+uploaded_file = st.file_uploader("ارفع ملف الإكسل (Excel أو CSV)", type=["xlsx", "xls", "csv"])
 
-with col1:
-    daily_file = st.file_uploader("1. ملف المصدر (اليومي)", type=["xlsx"])
+if uploaded_file:
+    # قراءة الملف سواء كان Excel أو CSV
+    if uploaded_file.name.endswith('.csv'):
+        df = pd.read_csv(uploaded_file)
+    else:
+        # محاولة قراءة الشيت اللي فيه الداتا الخام
+        excel_file = pd.ExcelFile(uploaded_file)
+        sheet_choice = st.selectbox("اختر اسم الشيت اللي فيه البيانات الخام:", excel_file.sheet_names)
+        df = pd.read_excel(uploaded_file, sheet_name=sheet_choice)
 
-with col2:
-    main_file = st.file_uploader("2. التقرير الرئيسي (الهدف)", type=["xlsx"])
+    # تنظيف أسماء الأعمدة من المسافات الزيادة
+    df.columns = df.columns.str.strip()
 
-# اختيار التاريخ
-selected_date = st.date_input("اختر تاريخ اليوم للبيانات")
+    if '#' in df.columns and 'Courier' in df.columns and 'Price' in df.columns:
+        # 1. فلترة الطلبات المسلمة فقط (True)
+        df_delivered = df[df['#'].astype(str).str.upper() == 'TRUE'].copy()
 
-# زرار التنفيذ
-if st.button("تحديث الشيت الآن 🚀", type="primary", use_container_width=True):
-    if daily_file and main_file:
-        # قراءة ملفات الإكسل
-        df_daily = pd.read_excel(daily_file)
-        df_main = pd.read_excel(main_file)
+        # 2. تحديد فئة المنتج والعمولة لكل صف حسب القواعد
+        def get_category_and_rate(row):
+            prod = str(row.get('Product Name', '')).strip()
+            price = pd.to_numeric(row.get('Price', 0), errors='coerce')
+            
+            if prod == 'ReIssue':
+                return 'ReIssue', 10
+            elif prod == 'REP 50':
+                return 'REP 50', 12
+            elif price == 152:
+                return prod if prod else '152', 10
+            elif price == 550:
+                return '550', 25
+            elif price in:
+                return str(int(price)), 45
+            else:
+                return None, 0
 
-        # إضافة عمود التاريخ للبيانات اليومية
-        df_daily["التاريخ"] = str(selected_date)
+        results = df_delivered.apply(get_category_and_rate, axis=1)
+        df_delivered['Category'] = [r[0] for r in results]
+        df_delivered['Amount'] = [r[1] for r in results]
 
-        # دمج البيانات الجديدة تحت القديمة
-        updated_df = pd.concat([df_main, df_daily], ignore_index=True)
+        # استبعاد الكروت المجانية (اللي ملهاش عمولة)
+        df_paid = df_delivered[df_delivered['Amount'] > 0].copy()
 
-        st.success(f"تم الدمج بنجاح! إجمالي الصفوف الآن: {len(updated_df)}")
+        # ترتيب الفئات بنفس ترتيب جدولك
+        category_order = ['ReIssue', 'REP 50', 'Abu Dhabi Islamic Bank', 'Takka', '550', '700', '1100', '1400']
 
-        # تجهيز الملف للتحميل
+        # بناء الجدول النهائي لكل مندوب
+        final_rows = []
+        couriers = sorted(df_paid['Courier'].dropna().unique())
+
+        for courier in couriers:
+            c_data = df_paid[df_paid['Courier'] == courier]
+            
+            # صف عنوان المندوب
+            final_rows.append({
+                'Row Labels': courier,
+                'Count of Product Name': 'Count of Product Name',
+                'Amount': 'Amount',
+                'Total': 'Total'
+            })
+            
+            # تجميع الفئات للمندوب
+            grouped = c_data.groupby(['Category', 'Amount']).size().reset_index(name='Count')
+            
+            # ترتيب الفئات
+            grouped['SortKey'] = grouped['Category'].apply(lambda x: category_order.index(x) if x in category_order else 99)
+            grouped = grouped.sort_values('SortKey')
+
+            courier_total = 0
+            for _, r in grouped.iterrows():
+                row_total = r['Count'] * r['Amount']
+                courier_total += row_total
+                final_rows.append({
+                    'Row Labels': r['Category'],
+                    'Count of Product Name': int(r['Count']),
+                    'Amount': int(r['Amount']),
+                    'Total': int(row_total)
+                })
+            
+            # صف إجمالي المندوب
+            final_rows.append({
+                'Row Labels': 'Total',
+                'Count of Product Name': '',
+                'Amount': '',
+                'Total': int(courier_total)
+            })
+            # سطر فاضي للفصل بين المناديب
+            final_rows.append({'Row Labels': '', 'Count of Product Name': '', 'Amount': '', 'Total': ''})
+
+        report_df = pd.DataFrame(final_rows)
+
+        st.success(f"تمت المعالجة بنجاح! عدد الكروت المسلمة (True): {len(df_delivered)}")
+        st.dataframe(report_df, use_container_width=True, height=500)
+
+        # تجهيز ملف الإكسل للتحميل (شيت للتقرير وشيت للداتا المفلترة)
         output = io.BytesIO()
-        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-            updated_df.to_excel(writer, index=False, sheet_name="Updated_Report")
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            report_df.to_excel(writer, index=False, sheet_name='Commission_Report')
+            df_delivered.drop(columns=['Category', 'Amount']).to_excel(writer, index=False, sheet_name='Filtered_True_Data')
 
-        # زرار تحميل الملف الناتج
         st.download_button(
-            label="📥 تحميل التقرير المحدث (Excel)",
+            label="📥 تحميل شيت العمولات جاهز (Excel)",
             data=output.getvalue(),
-            file_name=f"Updated_Report_{selected_date}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            file_name="Courier_Commissions_Report.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
     else:
-        st.warning("⚠️ من فضلك ارفع الملفين أولاً قبل الضغط على التحديث.")
+        st.error("⚠️ الشيت المختار لا يحتوي على الأعمدة المطلوبة (# , Courier , Price). تأكد من اختيار الشيت الصحيح.")
