@@ -4,63 +4,36 @@ import streamlit as st
 
 st.set_page_config(page_title="حاسبة عمولات المناديب", layout="wide")
 
-st.title("🚚 أداة حساب عمولات المناديب وتجهيز التقرير")
+st.title("🚚 أداة حساب عمولات المناديب من شيت الـ Pivot")
 st.write(
-    "ارفع شيت الداتا الخام، وهيقوم التطبيق بفلترة التسليمات وحساب عمولة كل"
-    " مندوب وتجهيز الشيت النهائي."
+    "ارفع شيت التجميع الخام، وهيقوم التطبيق بفلترته وحساب عمولة كل مندوب"
+    " وتجهيز التقرير النهائي."
 )
 
-# رفع الملف
 uploaded_file = st.file_uploader(
-    "ارفع ملف الإكسل (Excel أو CSV)", type=("xlsx", "xls", "csv")
+    "ارفع ملف الإكسل أو CSV", type=("xlsx", "xls", "csv")
 )
 
 if uploaded_file:
-    # قراءة الملف سواء كان Excel أو CSV
+    # قراءة الملف
     if uploaded_file.name.endswith(".csv"):
         df = pd.read_csv(uploaded_file)
     else:
         excel_file = pd.ExcelFile(uploaded_file)
         sheet_choice = st.selectbox(
-            "اختر اسم الشيت اللي فيه البيانات الخام:", excel_file.sheet_names
+            "اختر الشيت المطلوب:", excel_file.sheet_names
         )
         df = pd.read_excel(uploaded_file, sheet_name=sheet_choice)
 
-    # تنظيف أسماء الأعمدة من المسافات الزيادة
     df.columns = df.columns.str.strip()
 
-    if "#" in df.columns and "Courier" in df.columns and "Price" in df.columns:
-        # 1. فلترة الطلبات المسلمة فقط (True)
-        df_delivered = df.loc[
-            df["#"].astype(str).str.upper() == "TRUE"
-        ].copy()
+    if "Row Labels" in df.columns and "Count of Product Name" in df.columns:
+        final_rows = []
+        current_courier = None
+        current_price = None
+        courier_items = []
 
-        # 2. تحديد فئة المنتج والعمولة لكل صف حسب القواعد
-        def get_category_and_rate(row):
-            prod = str(row.get("Product Name", "")).strip()
-            price = pd.to_numeric(row.get("Price", 0), errors="coerce")
-
-            if prod == "ReIssue":
-                return "ReIssue", 10
-            elif prod == "REP 50":
-                return "REP 50", 12
-            elif price == 152:
-                return prod if prod else "152", 10
-            elif price == 550:
-                return "550", 25
-            elif price in (700, 1100, 1400):
-                return str(int(price)), 45
-            else:
-                return None, 0
-
-        results = df_delivered.apply(get_category_and_rate, axis=1)
-        df_delivered["Category"] = [r[0] for r in results]
-        df_delivered["Amount"] = [r[1] for r in results]
-
-        # استبعاد الكروت المجانية (اللي ملهاش عمولة)
-        df_paid = df_delivered.loc[df_delivered["Amount"] > 0].copy()
-
-        # ترتيب الفئات بنفس ترتيب جدولك
+        # ترتيب العرض المطلوب
         category_order = (
             "ReIssue",
             "REP 50",
@@ -72,53 +45,54 @@ if uploaded_file:
             "1400",
         )
 
-        # بناء الجدول النهائي لكل مندوب
-        final_rows = []
-        couriers = sorted(df_paid["Courier"].dropna().unique())
+        def save_courier_block(courier_name, items):
+            if not courier_name or not items:
+                return
 
-        for courier in couriers:
-            c_data = df_paid.loc[df_paid["Courier"] == courier]
+            # تجميع الأعداد لنفس الفئة (مثل دمج كروت 700 مع بعضها)
+            summary = {}
+            for cat, rate, count in items:
+                if cat not in summary:
+                    summary[cat] = {"rate": rate, "count": 0}
+                summary[cat]["count"] += count
 
-            # صف عنوان المندوب
+            # عنوان المندوب
             final_rows.append({
-                "Row Labels": courier,
+                "Row Labels": courier_name,
                 "Count of Product Name": "Count of Product Name",
                 "Amount": "Amount",
                 "Total": "Total",
             })
 
-            # تجميع الفئات للمندوب
-            grouped = (
-                c_data.groupby(["Category", "Amount"])
-                .size()
-                .reset_index(name="Count")
-            )
-
             # ترتيب الفئات
-            grouped["SortKey"] = grouped["Category"].apply(
-                lambda x: category_order.index(x) if x in category_order else 99
+            sorted_cats = sorted(
+                summary.keys(),
+                key=lambda x: category_order.index(x)
+                if x in category_order
+                else 99,
             )
-            grouped = grouped.sort_values("SortKey")
 
             courier_total = 0
-            for _, r in grouped.iterrows():
-                row_total = r["Count"] * r["Amount"]
-                courier_total += row_total
+            for cat in sorted_cats:
+                cnt = summary[cat]["count"]
+                rt = summary[cat]["rate"]
+                tot = cnt * rt
+                courier_total += tot
                 final_rows.append({
-                    "Row Labels": r["Category"],
-                    "Count of Product Name": int(r["Count"]),
-                    "Amount": int(r["Amount"]),
-                    "Total": int(row_total),
+                    "Row Labels": cat,
+                    "Count of Product Name": int(cnt),
+                    "Amount": int(rt),
+                    "Total": int(tot),
                 })
 
-            # صف إجمالي المندوب
+            # إجمالي المندوب
             final_rows.append({
                 "Row Labels": "Total",
                 "Count of Product Name": "",
                 "Amount": "",
                 "Total": int(courier_total),
             })
-            # سطر فاضي للفصل بين المناديب
+            # سطر فاصل
             final_rows.append({
                 "Row Labels": "",
                 "Count of Product Name": "",
@@ -126,31 +100,71 @@ if uploaded_file:
                 "Total": "",
             })
 
+        # قراءة الشيت سطر بسطر
+        for _, row in df.iterrows():
+            label = str(row["Row Labels"]).strip()
+            count_val = row["Count of Product Name"]
+
+            if not label or label == "nan" or label == "Grand Total":
+                continue
+
+            # 1. إذا كانت الخانة المقابلة فارغة -> ده اسم مندوب جديد
+            if pd.isna(count_val) or str(count_val).strip() == "":
+                save_courier_block(current_courier, courier_items)
+                current_courier = label
+                current_price = None
+                courier_items = []
+                continue
+
+            # تحويل العدد لرقم صحيح
+            try:
+                count_num = int(float(count_val))
+            except ValueError:
+                continue
+
+            # 2. إذا كان السطر رقم (يمثل فئة السعر: 0, 50, 152, 350, 550, 700, 1100, 1400)
+            if label.isdigit():
+                current_price = int(label)
+                if current_price == 550:
+                    courier_items.append(("550", 25, count_num))
+                elif current_price in (700, 1100, 1400):
+                    courier_items.append((str(current_price), 45, count_num))
+                # الأسعار 0 و 350 يتم تجاهلها تلقائياً
+                # الأسعار 50 و 152 ننتظر قراءة تفاصيل الكروت اللي تحتها
+
+            # 3. إذا كان السطر اسم منتج تحت فئة 50 أو 152
+            else:
+                if current_price == 50:
+                    if label == "ReIssue":
+                        courier_items.append(("ReIssue", 10, count_num))
+                    elif label == "REP 50":
+                        courier_items.append(("REP 50", 12, count_num))
+                elif current_price == 152:
+                    courier_items.append((label, 10, count_num))
+
+        # حفظ آخر مندوب في الشيت
+        save_courier_block(current_courier, courier_items)
+
         report_df = pd.DataFrame(final_rows)
 
-        st.success(
-            f"تمت المعالجة بنجاح! عدد الكروت المسلمة (True): {len(df_delivered)}"
-        )
-        st.dataframe(report_df, use_container_width=True, height=500)
+        st.success("تم تجهيز شيت العمولات بنجاح! 🎉")
+        st.dataframe(report_df, use_container_width=True, height=550)
 
-        # تجهيز ملف الإكسل للتحميل (شيت للتقرير وشيت للداتا المفلترة)
+        # تجهيز ملف الإكسل للتحميل
         output = io.BytesIO()
         with pd.ExcelWriter(output, engine="openpyxl") as writer:
             report_df.to_excel(
                 writer, index=False, sheet_name="Commission_Report"
             )
-            df_delivered.drop(columns=["Category", "Amount"]).to_excel(
-                writer, index=False, sheet_name="Filtered_True_Data"
-            )
 
         st.download_button(
-            label="📥 تحميل شيت العمولات جاهز (Excel)",
+            label="📥 تحميل شيت العمولات النهائي (Excel)",
             data=output.getvalue(),
-            file_name="Courier_Commissions_Report.xlsx",
+            file_name="Final_Courier_Commissions.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
     else:
         st.error(
-            "⚠️ الشيت المختار لا يحتوي على الأعمدة المطلوبة (# , Courier ,"
-            " Price). تأكد من اختيار الشيت الصحيح."
+            "⚠️ الشيت يجب أن يحتوي على عمودين باسم: Row Labels و Count of"
+            " Product Name"
         )
