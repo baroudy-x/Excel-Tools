@@ -15,7 +15,6 @@ if uploaded_file:
     if uploaded_file.name.endswith('.csv'):
         df = pd.read_csv(uploaded_file)
     else:
-        # محاولة قراءة الشيت اللي فيه الداتا الخام
         excel_file = pd.ExcelFile(uploaded_file)
         sheet_choice = st.selectbox("اختر اسم الشيت اللي فيه البيانات الخام:", excel_file.sheet_names)
         df = pd.read_excel(uploaded_file, sheet_name=sheet_choice)
